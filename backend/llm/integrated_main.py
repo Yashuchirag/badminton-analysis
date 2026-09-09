@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from scoring_engine import ScoringEngine
 
 # ── Video to process ──────────────────────────────────────────────────────────
-VIDEO_PATH  = "model2/dataset/TrackNetV2_Dataset/Professional/match5/video/merged_20260520_174812.mp4"
+VIDEO_PATH  = "video/Match_Video.mp4"
 OUTPUT_PATH = "integrated_output.mp4"
 MAX_FRAMES  = int(os.environ.get("MAX_FRAMES", 0))   # 0 = full video
 

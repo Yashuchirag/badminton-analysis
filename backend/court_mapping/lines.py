@@ -11,8 +11,8 @@ import numpy as np
 class RefinementDebug:
     """Optional intermediate artefacts for debug visualisation."""
     white_mask: Optional[np.ndarray]                          # white pixels inside search region
-    component_mask: Optional[np.ndarray]                      # largest connected white component
-    boundary_points: List[np.ndarray]                         # extreme points per side (top, right, bottom, left)
+    component_mask: Optional[np.ndarray]                      # per-side candidate points actually fitted, rendered as a mask
+    boundary_points: List[np.ndarray]                         # candidate points fitted per side (top, right, bottom, left)
     fitted_lines: List[Optional[Tuple[float, float, float]]]  # (a,b,c) per side
     side_was_refined: List[bool]                              # per side, True if the robust fit succeeded
 
@@ -34,20 +34,34 @@ def refine_corners(
     image: np.ndarray,
     rough_corners: np.ndarray,
     surface_mask: Optional[np.ndarray] = None,
+    court_hue: Optional[float] = None,
     v_min: int = 160,
     s_max: int = 70,
     debug: bool = False,
 ) -> RefinementResult:
     """
-    Refine the rough court corners by fitting lines to the white line grid.
+    Refine the rough court corners by fitting lines to the court line grid.
 
-    The painted court lines form a single connected white component on the
-    court surface, by far the largest white blob in the playing area. Its
-    extreme pixels (topmost per column, bottommost per column, leftmost and
-    rightmost per row) trace the OUTER edge of the doubles boundary lines,
-    which is the official court boundary. Each side is fitted with a robust
-    RANSAC line through those extreme points, and adjacent lines are
-    intersected to obtain the corners.
+    The painted court lines contrast sharply with the court surface. For each
+    of the 4 sides, only pixels within a band near that side's OWN rough-quad
+    edge are considered as candidates for it. Within that band, the extreme
+    pixels (topmost/bottommost per column for the top/bottom sides, leftmost/
+    rightmost per row for the left/right sides) trace the OUTER edge of the
+    doubles boundary line, which is the official court boundary. Each side is
+    fitted independently with a robust RANSAC line through its own candidate
+    points, and adjacent lines are intersected to obtain the corners.
+
+    Restricting each side to a band near its own rough edge, instead of
+    pooling extreme pixels across the whole court region, matters for two
+    reasons: it stops a sparse or partial line grid from having its near and
+    far (or left and right) sides confused with each other, since a side's
+    search band structurally cannot see pixels belonging to the opposite
+    side; and it rejects saturated clutter (crowd, signage) that happens to
+    lie somewhere inside the court region but isn't actually near any of the
+    4 sides. The rough quad from HSV surface segmentation already gives a
+    positional prior for roughly where each side is, even before any line
+    detection runs, so there's no need to guess this from the line pixels
+    alone.
 
     This avoids the failure mode of segment/corridor search around the rough
     quad: the HSV surface mask bleeds onto the green apron and sponsor-banner
@@ -56,20 +70,16 @@ def refine_corners(
 
     `surface_mask` should be the HSV court-surface mask. If omitted, the
     filled rough quadrilateral is used as the search region instead.
+
+    `court_hue` is the surface's sampled hue (`SegmentationResult.sampled_hue`).
+    When given, each side first tries pixels painted in a saturated colour
+    that contrasts with the surface (e.g. yellow lines on a blue court),
+    falling back per-side to the white/desaturated detector below when the
+    colour-contrast path doesn't find enough qualifying points for that
+    particular side (rather than an all-or-nothing choice for the whole
+    quad).
     """
     h, w = image.shape[:2]
-    fallback = RefinementResult(
-        refined_corners=rough_corners.copy(),
-        used_refinement_mask=[False] * 4,
-        debug=RefinementDebug(None, None, [], [None] * 4, [False] * 4) if debug else None,
-    )
-
-    # ── 1. white-pixel mask restricted to the court region ──────────────
-    if image.ndim == 2:
-        white = cv2.inRange(image, v_min, 255)
-    else:
-        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        white = cv2.inRange(hsv, (0, 0, v_min), (180, s_max, 255))
 
     if surface_mask is not None:
         region = surface_mask
@@ -78,45 +88,77 @@ def refine_corners(
         cv2.fillPoly(region, [rough_corners.astype(np.int32)], 255)
     # Dilate so the white lines on the region border are fully included.
     region = cv2.dilate(region, np.ones((31, 31), np.uint8))
-    white = cv2.bitwise_and(white, region)
 
-    # ── 2. largest connected component = the court line grid ────────────
-    n_labels, labels, stats, _ = cv2.connectedComponentsWithStats(white, connectivity=8)
-    if n_labels < 2:
-        return fallback
-    big = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-    area = int(stats[big, cv2.CC_STAT_AREA])
-    bbox_w = int(stats[big, cv2.CC_STAT_WIDTH])
-    bbox_h = int(stats[big, cv2.CC_STAT_HEIGHT])
+    # ── 1. candidate line-pixel masks, restricted to the court region ──────
+    hsv = None
+    if image.ndim == 2:
+        white = cv2.inRange(image, v_min, 255)
+    else:
+        hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+        white = cv2.inRange(hsv, (0, 0, v_min), (180, s_max, 255))
+    white = cv2.bitwise_and(white, region)
+    white_ys, white_xs = np.nonzero(white)
+
+    colored_ys = colored_xs = None
+    if court_hue is not None and hsv is not None:
+        # Lines are painted to contrast with the court surface, so "saturated
+        # colour far from the surface hue" is a much less ambiguous line
+        # signal than "bright and desaturated" (a reflective floor/wall seam
+        # can satisfy that just as well as white paint) — and it's the only
+        # signal at all when lines are a saturated colour like yellow.
+        hue = hsv[:, :, 0].astype(np.int16)
+        hue_diff = np.minimum(np.abs(hue - int(court_hue)), 180 - np.abs(hue - int(court_hue)))
+        colored = ((hsv[:, :, 2] > 100) & (hsv[:, :, 1] > 65) & (hue_diff > 30)).astype(np.uint8) * 255
+        colored = cv2.bitwise_and(colored, region)
+        colored_ys, colored_xs = np.nonzero(colored)
 
     rough_w = float(rough_corners[:, 0].max() - rough_corners[:, 0].min())
     rough_h = float(rough_corners[:, 1].max() - rough_corners[:, 1].min())
-    # Sanity: the grid must be substantial and span most of the rough quad.
-    if area < 3000 or bbox_w < 0.5 * rough_w or bbox_h < 0.5 * rough_h:
-        return fallback
+    # How far a pixel may sit from its own side's rough edge and still count
+    # as a candidate for that side: wide enough to absorb rough-quad slack,
+    # far narrower than the near/far or left/right separation of a real court.
+    band_v = float(np.clip(0.15 * rough_h, 40.0, 150.0))
+    band_h = float(np.clip(0.15 * rough_w, 40.0, 150.0))
+    angle_priors = [(0.0, 20.0), (90.0, 45.0), (0.0, 20.0), (90.0, 45.0)]
 
-    component = (labels == big)
-    ys, xs = np.nonzero(component)
+    # ── 2. per-side candidate points & robust line fit ──────────────────────
+    # Each side only looks at pixels near its OWN rough edge, trying the
+    # colour-contrast mask first and falling back to white within that same
+    # band when colour doesn't have enough qualifying points for this side.
+    fitted: List[Optional[Tuple[float, float, float]]] = [None, None, None, None]
+    boundary_points: List[np.ndarray] = [np.empty((0, 2)) for _ in range(4)]
+    for side_idx, (i, j) in enumerate(_SIDES):
+        rough_line = _line_through_two_points(rough_corners[i], rough_corners[j])
+        band = band_v if side_idx in (0, 2) else band_h
+        expected_angle, angle_tol = angle_priors[side_idx]
 
-    # ── 3. extreme boundary points per side ──────────────────────────────
-    top_pts, bottom_pts = _column_extremes(xs, ys)      # far / near baseline
-    left_pts, right_pts = _row_extremes(xs, ys)         # left / right sideline
+        for xs_all, ys_all in ((colored_xs, colored_ys), (white_xs, white_ys)):
+            if xs_all is None or len(xs_all) == 0:
+                continue
+            near = _perp_distance(xs_all, ys_all, rough_line) <= band
+            if not np.any(near):
+                continue
+            xs_b, ys_b = xs_all[near], ys_all[near]
+            if side_idx == 0:
+                cand, _ = _column_extremes(xs_b, ys_b)   # far baseline: outer = topmost
+            elif side_idx == 2:
+                _, cand = _column_extremes(xs_b, ys_b)   # near baseline: outer = bottommost
+            elif side_idx == 1:
+                _, cand = _row_extremes(xs_b, ys_b)       # right sideline: outer = rightmost
+            else:
+                cand, _ = _row_extremes(xs_b, ys_b)       # left sideline: outer = leftmost
+            line = _fit_line_to_points(cand, expected_angle_deg=expected_angle, angle_tol_deg=angle_tol)
+            if line is not None:
+                fitted[side_idx] = line
+                boundary_points[side_idx] = cand
+                break  # colour path satisfied this side; don't fall back to white
 
-    # ── 4. robust line fit per side ──────────────────────────────────────
-    # Baselines are near-horizontal; sidelines lean strongly with perspective,
-    # so they get a wide tolerance around vertical.
-    fitted: List[Optional[Tuple[float, float, float]]] = [
-        _fit_line_to_points(top_pts, expected_angle_deg=0.0, angle_tol_deg=20.0),
-        _fit_line_to_points(right_pts, expected_angle_deg=90.0, angle_tol_deg=45.0),
-        _fit_line_to_points(bottom_pts, expected_angle_deg=0.0, angle_tol_deg=20.0),
-        _fit_line_to_points(left_pts, expected_angle_deg=90.0, angle_tol_deg=45.0),
-    ]
     side_was_refined = [ln is not None for ln in fitted]
     for side_idx, (i, j) in enumerate(_SIDES):
         if fitted[side_idx] is None:
             fitted[side_idx] = _line_through_two_points(rough_corners[i], rough_corners[j])
 
-    # ── 5. intersect adjacent lines → corners ────────────────────────────
+    # ── 3. intersect adjacent lines → corners ────────────────────────────
     # Side order: top (0), right (1), bottom (2), left (3).
     # Corner k is the intersection of side[(k-1)%4] and side[k]:
     #   k=0 (TL): left ∩ top, k=1 (TR): top ∩ right,
@@ -140,10 +182,16 @@ def refine_corners(
 
     debug_info = None
     if debug:
+        debug_component = np.zeros((h, w), dtype=np.uint8)
+        for pts in boundary_points:
+            if len(pts):
+                px = np.clip(pts[:, 0].astype(np.int32), 0, w - 1)
+                py = np.clip(pts[:, 1].astype(np.int32), 0, h - 1)
+                debug_component[py, px] = 255
         debug_info = RefinementDebug(
             white_mask=white,
-            component_mask=component.astype(np.uint8) * 255,
-            boundary_points=[top_pts, right_pts, bottom_pts, left_pts],
+            component_mask=debug_component,
+            boundary_points=boundary_points,
             fitted_lines=list(fitted),
             side_was_refined=side_was_refined,
         )
@@ -245,6 +293,17 @@ def _line_through_two_points(
     b = x1 - x2
     c = -(a * x1 + b * y1)
     return (a, b, c)
+
+
+def _perp_distance(
+    xs: np.ndarray, ys: np.ndarray, line: Tuple[float, float, float]
+) -> np.ndarray:
+    """Perpendicular distance from each (x, y) to implicit line (a, b, c)."""
+    a, b, c = line
+    norm = float(np.hypot(a, b))
+    if norm < 1e-9:
+        return np.full(xs.shape, np.inf)
+    return np.abs(a * xs + b * ys + c) / norm
 
 
 def _intersect_lines(

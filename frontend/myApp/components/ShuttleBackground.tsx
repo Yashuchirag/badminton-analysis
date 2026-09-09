@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { StyleSheet, useWindowDimensions } from 'react-native';
+import { Image, StyleSheet, useWindowDimensions } from 'react-native';
 import Animated, {
   Easing,
   SharedValue,
@@ -13,7 +13,9 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Svg, { Defs, Ellipse, G, Line, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
+
+const SHUTTLE_IMG = require('../assets/images/shuttlecock-cutout.png');
 
 type Cfg = {
   tf: number; lf: number; size: number; opacity: number;
@@ -31,36 +33,6 @@ const CONFIGS: Cfg[] = [
 const REPEL_RADIUS = 120;
 const REPEL_MAX = 80;
 const NO_TOUCH = -9999;
-
-function ShuttleSvg({ size }: { size: number }) {
-  const h = Math.round(size * 72 / 64);
-  return (
-    <Svg width={size} height={h} viewBox="0 0 64 72">
-      <G transform="rotate(-26 32 58)">
-        <Ellipse cx={32} cy={22} rx={7} ry={16} fill="#f7f9f4" stroke="#cfd6cc" strokeWidth={1.2} />
-        <Line x1={32} y1={38} x2={32} y2={55} stroke="#b9c2b6" strokeWidth={1.5} />
-      </G>
-      <G transform="rotate(-13 32 58)">
-        <Ellipse cx={32} cy={22} rx={7} ry={16} fill="#fdfefb" stroke="#cfd6cc" strokeWidth={1.2} />
-        <Line x1={32} y1={38} x2={32} y2={55} stroke="#b9c2b6" strokeWidth={1.5} />
-      </G>
-      <G>
-        <Ellipse cx={32} cy={22} rx={7} ry={16} fill="#ffffff" stroke="#cfd6cc" strokeWidth={1.2} />
-        <Line x1={32} y1={38} x2={32} y2={55} stroke="#b9c2b6" strokeWidth={1.5} />
-      </G>
-      <G transform="rotate(13 32 58)">
-        <Ellipse cx={32} cy={22} rx={7} ry={16} fill="#f7f9f4" stroke="#cfd6cc" strokeWidth={1.2} />
-        <Line x1={32} y1={38} x2={32} y2={55} stroke="#b9c2b6" strokeWidth={1.5} />
-      </G>
-      <G transform="rotate(26 32 58)">
-        <Ellipse cx={32} cy={22} rx={7} ry={16} fill="#f0f3ee" stroke="#cfd6cc" strokeWidth={1.2} />
-        <Line x1={32} y1={38} x2={32} y2={55} stroke="#b9c2b6" strokeWidth={1.5} />
-      </G>
-      <Rect x={23} y={54} width={18} height={6} rx={2} fill="#ffffff" stroke="#d8dcd4" strokeWidth={1} />
-      <Path d="M23 60 a9 9 0 0 0 18 0 z" fill="#e3cfa4" stroke="#c9b489" strokeWidth={1} />
-    </Svg>
-  );
-}
 
 type ItemProps = {
   cfg: Cfg;
@@ -140,7 +112,11 @@ function ShuttleItem({ cfg, touchX, touchY, W, H }: ItemProps) {
       pointerEvents="none"
       style={[styles.shuttle, { top: cfg.tf * H, left: cfg.lf * W, opacity: cfg.opacity }, style]}
     >
-      <ShuttleSvg size={cfg.size} />
+      <Image
+        source={SHUTTLE_IMG}
+        style={{ width: cfg.size, height: cfg.size }}
+        resizeMode="contain"
+      />
     </Animated.View>
   );
 }

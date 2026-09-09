@@ -9,7 +9,7 @@ from fastapi import FastAPI, UploadFile, File, HTTPException, WebSocket, WebSock
 from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import Dict, Any
+from typing import Dict, Any, List
 import cv2
 import uuid
 import asyncio
@@ -150,6 +150,34 @@ async def download_video(job_id: str):
         media_type="video/mp4",
         filename=f"badminton_{job_id[:8]}_result.mp4",
     )
+
+
+class CornersPayload(BaseModel):
+    corners: List[List[float]]  # [[x,y] x4] in TL, TR, BR, BL order, native pixel space
+
+
+@app.get("/job-calib-frame/{job_id}")
+async def job_calib_frame(job_id: str):
+    """Still frame for manual court-corner correction (status == needs_corners)."""
+    s = sessions.get_session(job_id)
+    if s is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    path = s.calib_frame_path
+    if not path or not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Calibration frame not ready")
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@app.post("/job-corners/{job_id}")
+async def job_corners(job_id: str, payload: CornersPayload):
+    """Submit manually-corrected court corners to resolve a needs_corners state."""
+    s = sessions.get_session(job_id)
+    if s is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if len(payload.corners) != 4 or any(len(c) != 2 for c in payload.corners):
+        raise HTTPException(status_code=400, detail="Expected 4 [x, y] corner pairs")
+    s.submit_corners(payload.corners)
+    return {"status": "ok"}
 
 
 # ── Live mode (chunked session fed by the phone camera) ──────────────────────

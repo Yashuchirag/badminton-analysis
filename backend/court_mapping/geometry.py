@@ -58,14 +58,21 @@ def distance_to_boundary(x: float, y: float, polygon: list) -> float:
 # ─── Corner ordering ────────────────────────────────────────────────────────
 
 def order_corners(pts: np.ndarray) -> np.ndarray:
+    # Split by height first, then by width within each half. The diagonal
+    # sum/diff trick (x+y, y-x) that a plain corner sort would use only
+    # separates all 4 corners on roughly square/rectangular quads; on a wide,
+    # shallow trapezoid like a court seen under strong perspective, one
+    # corner can win two of those diagonal tests at once and collapse two
+    # roles onto the same point.
     pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
-    s = pts.sum(axis=1)
-    d = pts[:, 1] - pts[:, 0]   # y - x
+    cy = pts[:, 1].mean()
+    top = pts[pts[:, 1] < cy]
+    bottom = pts[pts[:, 1] >= cy]
     return np.array([
-        pts[np.argmin(s)],   # TL
-        pts[np.argmin(d)],   # TR
-        pts[np.argmax(s)],   # BR
-        pts[np.argmax(d)],   # BL
+        top[np.argmin(top[:, 0])],       # TL
+        top[np.argmax(top[:, 0])],       # TR
+        bottom[np.argmax(bottom[:, 0])], # BR
+        bottom[np.argmin(bottom[:, 0])], # BL
     ], dtype=np.float32)
 
 
@@ -98,13 +105,16 @@ def mask_to_quadrilateral(mask: np.ndarray) -> Optional[np.ndarray]:
     hull_pts = hull.reshape(-1, 2).astype(np.float32)
     if len(hull_pts) < 4:
         return None
-    s = hull_pts.sum(axis=1)
-    d = hull_pts[:, 1] - hull_pts[:, 0]
+    cy = hull_pts[:, 1].mean()
+    top = hull_pts[hull_pts[:, 1] < cy]
+    bottom = hull_pts[hull_pts[:, 1] >= cy]
+    if len(top) == 0 or len(bottom) == 0:
+        return None
     quad = np.array([
-        hull_pts[np.argmin(s)],   # TL
-        hull_pts[np.argmin(d)],   # TR
-        hull_pts[np.argmax(s)],   # BR
-        hull_pts[np.argmax(d)],   # BL
+        top[np.argmin(top[:, 0])],       # TL
+        top[np.argmax(top[:, 0])],       # TR
+        bottom[np.argmax(bottom[:, 0])], # BR
+        bottom[np.argmin(bottom[:, 0])], # BL
     ], dtype=np.float32)
     return order_corners(quad)
 

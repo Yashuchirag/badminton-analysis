@@ -9,7 +9,10 @@ from enum import Enum
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from court_mapping.geometry import CourtHomography, ZONES, LINE_MARGIN, distance_to_boundary
+from court_mapping.geometry import (
+    CourtHomography, ZONES, LINE_MARGIN, distance_to_boundary,
+    fit_homography, project_court_lines,
+)
 from court_mapping.detector import detect_court_in_video
 from court_mapping.visualize import draw_court_overlay
 from model2.train_and_track import ShuttleTracker
@@ -60,6 +63,21 @@ class MatchState:
     history:          list[LandingEvent] = field(default_factory=list)
     pending_verdict:  Optional[PendingVerdict] = None
     last_correction_frame: Optional[int] = None
+
+
+class CourtCalibrationNeeded(RuntimeError):
+    """Raised by auto_calibrate when detection doesn't reach high confidence.
+
+    Carries a still frame and a best-guess corner set so a caller can show a
+    manual four-corner correction UI, then recover via apply_manual_corners().
+    """
+    def __init__(self, median_frame: np.ndarray, corners_guess: np.ndarray,
+                 confidence: str, notes: list):
+        super().__init__(f"Court detection needs manual correction (confidence={confidence})")
+        self.median_frame = median_frame
+        self.corners_guess = corners_guess
+        self.confidence = confidence
+        self.notes = notes
 
 
 class ScoringEngine:
@@ -147,11 +165,16 @@ class ScoringEngine:
         self._cooldown = 0
         self._batched = False  # precompute_detections owns the tracker frame_buffer
 
-    def auto_calibrate(self, video_path: str, n_frames: int = 90,
-                       debug: bool = False) -> list:
+    def auto_calibrate(self, video_path: str, n_frames: int = 90) -> list:
         """
         Auto-detect court corners from the video and calibrate the homography.
         Call this once before starting process_frame().
+
+        Raises CourtCalibrationNeeded (a RuntimeError subclass) instead of
+        failing outright when confidence isn't "high" - callers that want a
+        manual four-corner fallback can catch it and later call
+        apply_manual_corners(); callers that don't care can just catch
+        RuntimeError as before.
         """
         # The corner detector always finds the OUTERMOST painted lines, i.e. the
         # doubles boundary, so the homography must be fitted in the doubles
@@ -162,12 +185,23 @@ class ScoringEngine:
             mode="doubles",
             n_frames=n_frames,
             refine=True,
-            keep_artifacts=debug,
+            keep_artifacts=True,
         )
-        if not result.success or result.homography is None:
-            raise RuntimeError(
-                f"Court detection failed (confidence={result.confidence}). "
-                f"Notes: {result.notes}"
+        if not result.success or result.homography is None or result.confidence != "high":
+            corners_guess = result.refined_corners
+            if corners_guess is None:
+                corners_guess = result.rough_corners
+            if corners_guess is None:
+                h, w = result.median_frame.shape[:2]
+                mx, my = w * 0.1, h * 0.1
+                corners_guess = np.array([
+                    [mx, my], [w - mx, my], [w - mx, h - my], [mx, h - my],
+                ], dtype=np.float32)
+            raise CourtCalibrationNeeded(
+                median_frame=result.median_frame,
+                corners_guess=corners_guess,
+                confidence=result.confidence,
+                notes=result.notes,
             )
         self.court.H = result.homography.H
         self.court.H_inv = result.homography.H_inv
@@ -180,6 +214,26 @@ class ScoringEngine:
         self._floor_min_y = float(pix[:, 1].min())
 
         return result.refined_corners.tolist() if result.refined_corners is not None else []
+
+    def apply_manual_corners(self, corners) -> None:
+        """
+        Calibrate the homography directly from user-supplied corners
+        (TL, TR, BR, BL, in pixel space), bypassing HSV segmentation and line
+        refinement entirely. Used to recover from a CourtCalibrationNeeded
+        manual four-corner fallback.
+        """
+        pixel_corners = np.array(corners, dtype=np.float32).reshape(4, 2)
+        # Same doubles-boundary convention as auto_calibrate: see comment there.
+        homo = fit_homography(pixel_corners, mode="doubles")
+        if homo is None or homo.H is None:
+            raise RuntimeError("Could not fit a homography from the given corners.")
+        self.court.H = homo.H
+        self.court.H_inv = homo.H_inv
+        self._projected_lines = project_court_lines(homo, mode="doubles")
+
+        corners_m = np.array(self._zone_poly, dtype=np.float32).reshape((-1, 1, 2))
+        pix = cv2.perspectiveTransform(corners_m, self.court.H_inv).reshape(-1, 2)
+        self._floor_min_y = float(pix[:, 1].min())
 
     def precompute_detections(self, frames: list, first_frame_idx: int) -> dict:
         """

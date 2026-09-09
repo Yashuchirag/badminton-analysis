@@ -11,6 +11,7 @@ false hits.
 import asyncio
 import os
 import queue
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Dict, Optional
 
 import cv2
 
-from llm.scoring_engine import ScoringEngine
+from llm.scoring_engine import ScoringEngine, CourtCalibrationNeeded
 
 CHUNK_FRAME_PAD = 9     # one past ScoringEngine._HIT_GAP_MAX
 BATCH_WINDOW = 32       # frames per batched GPU detection call (16 at stride 2)
@@ -52,6 +53,7 @@ class ChunkSession:
         self.last_activity = time.time()
         self.landing_events: list = []
         self.output_path = str(output_dir / f"{session_id}_result.mp4") if annotate else None
+        self.calib_frame_path: Optional[str] = None  # still frame for manual corner correction
 
         self.latest_state: dict = {
             "status": "starting",
@@ -67,6 +69,7 @@ class ChunkSession:
 
         self._pending: Dict[int, str] = {}  # seq -> chunk file path
         self._next_seq = 0
+        self._pending_corners: Optional[list] = None
         self._cond = threading.Condition()
 
         self._writer: Optional[cv2.VideoWriter] = None
@@ -94,6 +97,13 @@ class ChunkSession:
         with self._cond:
             self.finished = True
             self._cond.notify()
+
+    def submit_corners(self, corners: list) -> None:
+        """Resolve a pending needs_corners state with manually-picked corners."""
+        with self._cond:
+            self._pending_corners = corners
+            self._cond.notify()
+        self.last_activity = time.time()
 
     def subscribe(self) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()
@@ -142,19 +152,56 @@ class ChunkSession:
                     continue
                 self._cond.wait(timeout=1.0)
 
+    def _await_manual_corners(self) -> Optional[list]:
+        with self._cond:
+            while self._pending_corners is None and not self.finished:
+                self._cond.wait(timeout=1.0)
+            corners = self._pending_corners
+            self._pending_corners = None
+            return corners
+
+    def _discard_for_recalibration(self, path: str, message: str) -> None:
+        os.remove(path)
+        self._set_state(status="calibrating", message=message)
+        self._broadcast()
+
+    def _resolve_manual_corners(self, exc: CourtCalibrationNeeded) -> None:
+        frame_path = str(self.output_dir / f"{self.session_id}_calib.jpg")
+        cv2.imwrite(frame_path, exc.median_frame)
+        h, w = exc.median_frame.shape[:2]
+        self.calib_frame_path = frame_path
+        self._set_state(
+            status="needs_corners",
+            message=str(exc),
+            calib_frame_width=w,
+            calib_frame_height=h,
+            corners_guess=exc.corners_guess.tolist(),
+        )
+        self._broadcast()
+        corners = self._await_manual_corners()
+        if corners is None:
+            raise RuntimeError("Session ended before manual corners were submitted")
+        self.engine.apply_manual_corners(corners)
+        self.calibrated = True
+        self._set_state(status="processing")
+        self._broadcast()
+
     def _process_chunk(self, path: str) -> None:
         if not self.calibrated:
             try:
                 self.engine.auto_calibrate(path, n_frames=60)
                 self.calibrated = True
+            except CourtCalibrationNeeded as exc:
+                if self.live:
+                    self._discard_for_recalibration(path, str(exc))
+                    return
+                self._resolve_manual_corners(exc)
             except Exception as exc:
                 if not self.live:
                     raise
                 # Live mode: discard this chunk and retry calibration on the
                 # next one while the user adjusts framing.
-                os.remove(path)
-                self._set_state(status="calibrating", message=str(exc))
-                self._broadcast()
+                self._discard_for_recalibration(path, str(exc))
                 return
 
         cap = cv2.VideoCapture(path)
@@ -210,6 +257,7 @@ class ChunkSession:
 
     def _finalize(self) -> None:
         self._close_writer()
+        self._transcode_h264()
         self._cleanup_chunks()
         self._set_state(
             status="complete",
@@ -221,6 +269,26 @@ class ChunkSession:
         )
         self._broadcast()
         self.engine = None  # release model VRAM; results live on in latest_state
+
+    def _transcode_h264(self) -> None:
+        """Re-encode the mp4v output as H.264: browsers can't decode mp4v."""
+        # ponytail: second pass at ~0.75x realtime; pipe frames straight into
+        # an ffmpeg libx264 subprocess in _write_loop if job latency matters
+        if not self.output_path or not os.path.exists(self.output_path):
+            return
+        tmp = self.output_path + ".h264.mp4"
+        cmd = [
+            "ffmpeg", "-y", "-i", self.output_path,
+            "-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp,
+        ]
+        try:
+            subprocess.run(cmd, check=True, capture_output=True)
+            os.replace(tmp, self.output_path)
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            print(f"⚠ H.264 transcode failed, keeping mp4v output: {e}")
+            if os.path.exists(tmp):
+                os.remove(tmp)
 
     def _cleanup_chunks(self) -> None:
         with self._cond:

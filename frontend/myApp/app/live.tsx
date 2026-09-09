@@ -12,6 +12,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { useRouter } from 'expo-router';
 
 import { API_BASE, WS_BASE } from '@/lib/config';
+import { videoFormData } from '@/lib/videoForm';
 import { colors, fonts, spacing } from '@/lib/theme';
 import ShuttleBackground from '@/components/ShuttleBackground';
 
@@ -128,17 +129,11 @@ export default function LiveScreen() {
   };
 
   const uploadChunk = async (item: { seq: number; uri: string }) => {
-    const formData = new FormData();
-    formData.append('file', {
-      uri: item.uri,
-      name: `chunk_${item.seq}.mp4`,
-      type: 'video/mp4',
-    } as any);
     try {
+      const formData = await videoFormData(item.uri, `chunk_${item.seq}.mp4`);
       await fetch(`${API_BASE}/live/chunk/${sessionIdRef.current}?seq=${item.seq}`, {
         method: 'POST',
         body: formData,
-        headers: { 'Content-Type': 'multipart/form-data' },
       });
     } catch (err) {
       console.warn('Chunk upload failed:', err);

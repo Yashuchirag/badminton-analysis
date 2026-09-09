@@ -16,8 +16,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 
 import { API_BASE } from '@/lib/config';
+import { videoFormData } from '@/lib/videoForm';
 import { colors, fonts, spacing } from '@/lib/theme';
 import ShuttleBackground from '@/components/ShuttleBackground';
+import CornerPicker from '@/components/CornerPicker';
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -31,12 +33,18 @@ export default function HomeScreen() {
   const [rallyState, setRallyState] = useState<string>('');
   const [finalResult, setFinalResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
+  const [needsCorners, setNeedsCorners] = useState<{
+    width: number;
+    height: number;
+    cornersGuess: number[][];
+    message?: string;
+  } | null>(null);
 
   const progressAnim = useRef(new Animated.Value(0)).current;
   const pollingInterval = useRef<number | null>(null);
 
   useEffect(() => {
-    if (jobId && processing) {
+    if (jobId && processing && !needsCorners) {
       pollingInterval.current = setInterval(async () => {
         try {
           const response = await fetch(`${API_BASE}/job-status/${jobId}`);
@@ -44,6 +52,13 @@ export default function HomeScreen() {
 
           if (data.status === 'processing' || data.status === 'calibrating') {
             updateProgress(data);
+          } else if (data.status === 'needs_corners') {
+            setNeedsCorners({
+              width: data.calib_frame_width,
+              height: data.calib_frame_height,
+              cornersGuess: data.corners_guess,
+              message: data.message,
+            });
           } else if (data.status === 'complete') {
             handleComplete(data);
             stopPolling();
@@ -60,7 +75,7 @@ export default function HomeScreen() {
 
       return () => stopPolling();
     }
-  }, [jobId, processing]);
+  }, [jobId, processing, needsCorners]);
 
   const stopPolling = () => {
     if (pollingInterval.current) {
@@ -144,16 +159,8 @@ export default function HomeScreen() {
     setProgress(0);
     setScore([0, 0]);
     setRallyState('');
+    setNeedsCorners(null);
     progressAnim.setValue(0);
-  };
-
-  const chooseVideoSource = () => {
-    const choice = prompt('Select video source:\n1 = Camera\n2 = Gallery');
-    if (choice === '1') {
-      recordVideo();
-    } else if (choice === '2') {
-      pickVideo();
-    }
   };
 
   const uploadAndProcessVideo = async () => {
@@ -162,20 +169,11 @@ export default function HomeScreen() {
     setProcessing(true);
     resetState();
 
-    const formData = new FormData();
-    formData.append('file', {
-      uri: videoUri,
-      name: 'badminton_video.mp4',
-      type: 'video/mp4',
-    } as any);
-
     try {
+      const formData = await videoFormData(videoUri, 'badminton_video.mp4');
       const uploadResponse = await fetch(`${API_BASE}/upload-video`, {
         method: 'POST',
         body: formData,
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
       });
 
       if (!uploadResponse.ok) throw new Error('Upload failed');
@@ -215,12 +213,22 @@ export default function HomeScreen() {
             <View style={styles.tileRow}>
               <TouchableOpacity
                 style={[styles.tile, videoUri && !processing ? styles.tileSelected : null]}
-                onPress={chooseVideoSource}
+                onPress={recordVideo}
+                activeOpacity={0.8}
+                disabled={processing}
+              >
+                <Ionicons name="videocam-outline" size={26} color={colors.accent} />
+                <Text style={styles.tileLabel}>Record</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.tile, videoUri && !processing ? styles.tileSelected : null]}
+                onPress={pickVideo}
                 activeOpacity={0.8}
                 disabled={processing}
               >
                 <Ionicons name="cloud-upload-outline" size={26} color={colors.accent} />
-                <Text style={styles.tileLabel}>Analyze video</Text>
+                <Text style={styles.tileLabel}>Gallery</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -239,12 +247,13 @@ export default function HomeScreen() {
           {videoUri && !processing && (
             <TouchableOpacity
               style={styles.glassCard}
-              onPress={chooseVideoSource}
+              onPress={pickVideo}
               activeOpacity={0.85}
             >
               <Video
                 source={{ uri: videoUri }}
                 style={styles.video}
+                videoStyle={styles.videoInner}
                 useNativeControls
                 isLooping
                 resizeMode={ResizeMode.CONTAIN}
@@ -276,7 +285,18 @@ export default function HomeScreen() {
                 </View>
               </View>
 
-              {processing && (
+              {needsCorners && jobId && (
+                <CornerPicker
+                  jobId={jobId}
+                  frameWidth={needsCorners.width}
+                  frameHeight={needsCorners.height}
+                  cornersGuess={needsCorners.cornersGuess}
+                  message={needsCorners.message}
+                  onSubmitted={() => setNeedsCorners(null)}
+                />
+              )}
+
+              {processing && !needsCorners && (
                 <>
                   <View style={styles.progressTrack}>
                     <Animated.View
@@ -310,6 +330,7 @@ export default function HomeScreen() {
                   <Video
                     source={{ uri: `${API_BASE}/download/${jobId}` }}
                     style={styles.resultsVideo}
+                    videoStyle={styles.videoInner}
                     useNativeControls
                     isLooping
                     resizeMode={ResizeMode.CONTAIN}
@@ -381,6 +402,8 @@ const styles = StyleSheet.create({
   },
 
   video: { width: '100%', height: 220 },
+  // expo-av web unsets position on the inner <video>, so it must be sized explicitly
+  videoInner: { width: '100%', height: '100%' },
 
   ctaButton: {
     flexDirection: 'row',

@@ -91,7 +91,7 @@ def segment_court_hsv(
     # ── Morphological cleanup ─────────────────────────────────────────────
     # 1. Narrow vertical close: bridges only the actual net gap (≈ 15–30 px).
     #    Kept small so it does not merge the court with ad banners above it.
-    net_gap_px = max(50, h // 12)
+    net_gap_px = max(15, h // 50)
     bridge_w   = max(12, w // 120)
     k_net = cv2.getStructuringElement(cv2.MORPH_RECT, (bridge_w, net_gap_px))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_net)
