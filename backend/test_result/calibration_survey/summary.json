@@ -1,0 +1,77 @@
+{
+  "match_video": {
+    "success": true,
+    "confidence": "medium",
+    "notes": [
+      "Sampled 60 frames for median (target 60).",
+      "Surface mask covers 41.4% of frame, hue=115, sat_lo=20.",
+      "Sub-pixel line refinement used on 2/4 corners."
+    ],
+    "refinement_used": [
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "sample1_portrait": {
+    "success": true,
+    "confidence": "low",
+    "notes": [
+      "Sampled 60 frames for median (target 60).",
+      "Surface mask covers 58.3% of frame, hue=15, sat_lo=30.",
+      "Sub-pixel line refinement used on 0/4 corners."
+    ],
+    "refinement_used": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "sample5": {
+    "success": true,
+    "confidence": "low",
+    "notes": [
+      "Sampled 60 frames for median (target 60).",
+      "Surface mask covers 50.1% of frame, hue=101, sat_lo=34.",
+      "Sub-pixel line refinement used on 0/4 corners."
+    ],
+    "refinement_used": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "phone_20260215": {
+    "success": true,
+    "confidence": "low",
+    "notes": [
+      "Sampled 60 frames for median (target 60).",
+      "Surface mask covers 28.3% of frame, hue=15, sat_lo=20.",
+      "Sub-pixel line refinement used on 0/4 corners."
+    ],
+    "refinement_used": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "training_4k": {
+    "success": true,
+    "confidence": "low",
+    "notes": [
+      "Sampled 60 frames for median (target 60).",
+      "Surface mask covers 58.4% of frame, hue=28, sat_lo=31.",
+      "Sub-pixel line refinement used on 0/4 corners."
+    ],
+    "refinement_used": [
+      false,
+      false,
+      false,
+      false
+    ]
+  }
+}
