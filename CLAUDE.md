@@ -60,6 +60,29 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
+## 5. Keep PROGRESS.md Current
+
+**`PROGRESS.md` is the resume point. Treat it as part of the work, not paperwork.**
+
+Read it at the start of a session, before planning anything. It says what is done,
+what is half-finished and where it stopped.
+
+Update it *as you go*, not at the end:
+
+- Mark a task WIP the moment you start it, and write where it stopped if you pause.
+- Mark it DONE only when its verification command in section 7 actually passes.
+- Add anything you noticed but chose not to fix to section 6, rather than leaving
+  it to be rediscovered.
+- Add a session log entry in section 8 covering what moved and what was learned.
+- Refresh section 1 so the next session knows the next concrete action.
+
+**Why:** work gets interrupted. A task that has to be reconstructed from memory or
+from a diff costs far more than the minute it takes to record where it stood. The
+point is that an aborted session can be resumed, never redone.
+
+Commit at meaningful checkpoints so the file and the code it describes stay in
+step. Do not push anywhere without being asked.
+
 ---
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
