@@ -89,6 +89,12 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
   filtering, the phone-footage and calibration known issues, and a pointer to
   this file. Committed with the T5/T7 code.
 
+- **T10 [DONE]** `backend/README.md` updated: pipeline step 2 describes
+  TrackNet-only tracking and the track filtering, setup names the deployed
+  weights, and the CLI example uses `--mode tracknet` (noting that the `track`
+  action doesn't apply the filtering). Branch `tracknet-only-tracking` merged
+  into `main` (not pushed).
+
 ## 5. Backlog (from the 2026-11-30 context review)
 
 - **Court auto calibration reports "high" confidence while wrong** on both
@@ -115,7 +121,7 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
 - Session: abandoned live session blocks the server; missing chunk stalls live scoring.
 - Frontend: `live.tsx` deletes chunk on failed upload; upload never sends `mode`;
   poller ignores `starting`/`loading`.
-- Docs drift: PROJECTINFO.md, court_mapping README, E2E report test files,
+- Docs drift (backend README fixed in T10): PROJECTINFO.md, court_mapping README, E2E report test files,
   `shuttle_config.json` paths.
 
 ## 6. Noticed, not fixed

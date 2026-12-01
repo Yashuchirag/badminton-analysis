@@ -11,8 +11,15 @@ computer vision, no LLM is involved in scoring.
    corners from a static-camera video and fits a homography to the canonical
    court. See `court_mapping/README.md` for details.
 2. **Shuttle tracking** (`model2/`) — `ShuttleTracker` (from
-   `model2/train_and_track.py`) fuses YOLO, YOLO-OBB, and TrackNetV2 to
-   locate the shuttle in each frame.
+   `model2/train_and_track.py`) runs TrackNetV2 alone (`tracking_mode =
+   "tracknet"` in `main.py`). The YOLO and YOLO-OBB paths still exist but are
+   switched off: the trained YOLO-OBB model locked onto a static background
+   light on venue footage. TrackNet often sees several shuttles at once, so
+   `predict_window` keeps every heatmap peak, drops peaks whose floor
+   projection lies more than 3 m past the main court's sidelines (side
+   courts), and follows the peak that continues the current track at a
+   physically possible speed. Limits are the `TRACK_*` and `COURT_*`
+   constants at the top of the file.
 3. **Player tracking** (`llm/player_tracker.py`) — lightweight YOLO-based
    player detection, run every N frames.
 4. **Scoring** (`llm/scoring_engine.py`) — `ScoringEngine` drives an
@@ -40,7 +47,9 @@ python -m venv ubenv
 
 Model weights (`model2/models/`, `yolo*.pt`, `*.pth`) and datasets
 (`model2/dataset/`) are gitignored and expected to exist locally; they are
-not part of this repo.
+not part of this repo. The app loads
+`model2/models/claudette_trained/tracknetv2/tracknetv2_best.pth` (trained at
+256×256 input, matching `TRACKNET_SIZE`).
 
 ## Running the API
 
@@ -115,16 +124,17 @@ python model2/train_and_track.py --action train-obb \
   --split-dir dataset/processed/match1/ --output-dir yolo-obb \
   --yolo-version 8 --epochs 20 --batch 8 --device 0
 
-# Run hybrid (YOLO + OBB + TrackNet) tracking over a video
+# Run TrackNet tracking over a video
 python model2/train_and_track.py --action track \
   --video dataset/videos/Sample_3.mp4 --output-video Sample_3_tracked.mp4 \
-  --yolo-weights runs/detect/yolo-runs/yolo_standard/weights/best.pt \
-  --obb-weights runs/obb/train-track/yolo_obb/weights/best.pt \
-  --tracknet-weights runs/train-track/tracknet_best.pth \
-  --mode hybrid --device cuda
+  --tracknet-weights model2/models/claudette_trained/tracknetv2/tracknetv2_best.pth \
+  --mode tracknet --device cuda
 ```
 
-`--action` also accepts `train-yolo`, `train-tracknet`, and `save-config`.
+`--action` also accepts `train-yolo`, `train-tracknet`, and `save-config`;
+`--mode` also accepts `yolo`, `obb`, and `hybrid`. The `track` action has its
+own batching path and takes the plain heatmap argmax, so it does not apply
+the track filtering the app uses.
 Re-encode a tracked output for broad player compatibility with:
 
 ```bash
