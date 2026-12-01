@@ -257,6 +257,8 @@ class ScoringEngine:
             mode=self.tracking_mode,
             conf_threshold=self.conf_threshold,
             yolo_conf_skip_tracknet=self.yolo_conf_skip_tracknet,
+            first_frame_idx=first_frame_idx,
+            court_H=self.court.H,
         )
         return {first_frame_idx + k: window_dets[k] for k in stride_pos}
 

@@ -33,7 +33,7 @@ Badminton scoring is fast-paced and difficult to track manually. This app:
 
 - **FastAPI** serving upload and live-streaming endpoints
 - **OpenCV** for frame processing
-- **YOLOv8/YOLOv11 (standard + OBB)** and **TrackNetV2** fused for shuttle tracking
+- **TrackNetV2** for shuttle tracking, with a post-processing step that follows one shuttle and ignores neighbouring courts (YOLO/YOLO-OBB shuttle models are still in the repo but switched off)
 - **YOLO** for lightweight player tracking
 - A hand-written **scoring engine** (state machine, no ML) that turns shuttle trajectory into hits, rallies, and points
 
@@ -92,7 +92,9 @@ python -m venv ubenv
 uvicorn main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-Model weights (`model2/models/`, `yolo*.pt`, `*.pth`) and datasets are gitignored and expected to exist locally. See `backend/README.md` for the full setup, endpoint reference, and training/tracking CLI.
+Model weights (`model2/models/`, `yolo*.pt`, `*.pth`) and datasets are gitignored and expected to exist locally. The deployed shuttle model is `model2/models/claudette_trained/tracknetv2/tracknetv2_best.pth` (set in `backend/main.py`). See `backend/README.md` for the full setup, endpoint reference, and training/tracking CLI.
+
+Ongoing work, measurements, and the next planned step are tracked in `PROGRESS.md` at the repo root.
 
 ---
 
@@ -122,7 +124,8 @@ Only one video (upload or live) is processed at a time; a second request while o
 ### ✅ Done
 
 - Court auto-detection from a static-camera video, fitted homography to the canonical court (`court_mapping/`)
-- Hybrid shuttle tracking (YOLO + YOLO-OBB + TrackNetV2), batched over 32-frame windows for throughput (12 → 35 fps)
+- Shuttle tracking with TrackNetV2 alone, batched over 32-frame windows. The YOLO-OBB model was dropped after testing: on venue footage it locked onto a static background light, while TrackNet was both more accurate (82.5% vs 72.6% within 10 px on a held-out broadcast match) and faster (about 15 vs 20 ms per frame)
+- Shuttle track filtering: TrackNet often sees several shuttles at once, so the tracker keeps every candidate, follows the one that continues the current flight (rejecting jumps faster than a real shuttle), and drops candidates that can only be on a side court
 - Player tracking (lightweight YOLO, sampled every N frames)
 - Scoring engine: serve detection, hit detection, rally-end detection, IN/OUT verdicts, 21-point rules with deuce and game transitions
 - Side switch between games, cross-game verdict corrections, and a race-safe active-session count (previously buggy, now fixed)
@@ -133,8 +136,10 @@ Only one video (upload or live) is processed at a time; a second request while o
 - H.264 transcode step on session finalize, so result videos actually play back in the browser
 - Test suites for the scoring engine and the FastAPI app (see `backend/README.md` → Tests, and `E2E_TEST_REPORT.md`)
 
-### ⚠️ Known issues (see `E2E_TEST_REPORT.md` for detail)
+### ⚠️ Known issues (see `E2E_TEST_REPORT.md` and `PROGRESS.md` for detail)
 
+- Scoring on broadcast footage is accurate, but on phone footage from a crowded multi-court hall it is still unreliable: some landings are missed or called late
+- Court auto-calibration can report high confidence while fitting the wrong rectangle, so check the court overlay and correct the corners manually when needed
 - Hit detection has no floor/height gate, so a landing impact can be misread as a racket hit, occasionally misattributing OUT points
 - Live throughput still trails real time on CPU-bound setups; a dropped chunk can stall live scoring until `finish` is called
 - Service-court rules (left/right box by score parity, faults) aren't modeled

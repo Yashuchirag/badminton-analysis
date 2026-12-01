@@ -34,7 +34,9 @@ OUTPUT_DIR = Path("outputs")
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 YOLO_WEIGHTS     = None
-OBB_WEIGHTS      = "model2/models/claudette_trained/yolo_obb_finetune/weights/best.pt"
+# YOLO-OBB is off: on venue footage it locked onto a static light, and TrackNet
+# alone was both more accurate and faster (see PROGRESS.md, T3/T4).
+OBB_WEIGHTS      = None
 TRACKNET_WEIGHTS = "model2/models/claudette_trained/tracknetv2/tracknetv2_best.pth"
 
 DETECT_STRIDE = int(os.environ.get("DETECT_STRIDE", "2"))
@@ -49,7 +51,7 @@ def _engine_kwargs(mode: str, detect_stride: int) -> dict:
         "obb_weights": OBB_WEIGHTS,
         "tracknet_weights": TRACKNET_WEIGHTS,
         "mode": mode,
-        "tracking_mode": "hybrid",
+        "tracking_mode": "tracknet",
         "conf_threshold": 0.25,
         "device": DEVICE,
         "detect_stride": detect_stride,

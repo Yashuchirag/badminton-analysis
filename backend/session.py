@@ -208,6 +208,7 @@ class ChunkSession:
         if not cap.isOpened():
             raise RuntimeError(f"Cannot open chunk {path}")
         self._fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        self.engine.tracker.fps = self._fps
         self._set_state(status="processing")
 
         while True:

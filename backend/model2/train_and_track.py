@@ -38,6 +38,14 @@ CONFIG_FILE = os.path.join(os.path.dirname(__file__), "shuttle_config.json")
 INFERENCE_SIZE = 416
 TRACKNET_SIZE = 256
 
+# TrackNet post-processing: follow one shuttle instead of the brightest heatmap
+# spot, and ignore shuttles on side courts (PROGRESS.md, T7).
+TRACK_MAX_SPEED = 0.2       # frame heights per frame at 30 fps (fastest real shuttle seen: 0.19)
+TRACK_MIN_RADIUS = 0.03     # frame heights of slack for detection jitter
+TRACK_MAX_GAP_S = 0.3       # seconds without a pick before the track is dropped
+COURT_SIDE_MARGIN_M = 3.0   # floor-projected distance allowed past the doubles sideline
+COURT_HALF_WIDTH_M = 3.05
+
 def load_config() -> dict:
     """Load config from shuttle_config.json if it exists."""
     if os.path.exists(CONFIG_FILE):
@@ -424,6 +432,8 @@ class ShuttleTracker:
         
         self.frame_buffer = deque(maxlen=3)  # For TrackNet multi-frame input
         self._obb_pad = 0  # largest batch seen by predict_window, see below
+        self.fps = 30.0    # set by the caller; scales the TrackNet track limits
+        self._track = []   # last two TrackNet picks as (frame_idx, x, y)
 
     def predict_frame(
             self,
@@ -506,6 +516,8 @@ class ShuttleTracker:
             mode: str = "hybrid",
             conf_threshold: float = 0.25,
             yolo_conf_skip_tracknet: float = 0.65,
+            first_frame_idx: int = 0,
+            court_H=None,
     ) -> dict:
         """
         Batched predict_frame over a window of consecutive frames.
@@ -513,6 +525,9 @@ class ShuttleTracker:
         frames  – every frame of the window in order (TrackNet stacks need the
                   in-between frames too)
         indices – window positions that need a detection
+        first_frame_idx – video frame number of frames[0], for the TrackNet track
+        court_H – pixel → court-metres floor homography; when given, TrackNet
+                  peaks on side courts are dropped
 
         Returns {index: (pos, conf, source)} with predict_frame semantics.
         frame_buffer supplies the cross-window context so TrackNet stacks stay
@@ -594,13 +609,11 @@ class ShuttleTracker:
                 tensor = tensor.to(self.device)
             with torch.no_grad():
                 heatmaps = self.tracknet_model(tensor).cpu().float().numpy()
+            on_court = self._main_court_test(court_H)
             for i, hm in zip(owners, heatmaps):
-                y_max, x_max = np.unravel_index(hm.argmax(), hm.shape)
-                if hm[y_max, x_max] > 0.5:
-                    tn_pos[i] = (x_max * w / TRACKNET_SIZE,
-                                 y_max * h / TRACKNET_SIZE)
-                else:
-                    tn_pos[i] = None
+                peaks = [pk for pk in self._heatmap_peaks(hm, w, h)
+                         if on_court(pk[0], pk[1])]
+                tn_pos[i] = self._pick_on_track(peaks, first_frame_idx + i, h)
 
         # ── Fusion, identical to predict_frame's tail ─────────────────────
         out = {}
@@ -629,6 +642,67 @@ class ShuttleTracker:
         for f in frames[-3:]:
             self.frame_buffer.append(f.copy())
         return out
+
+    @staticmethod
+    def _heatmap_peaks(hm, w: int, h: int) -> list:
+        """Every heatmap blob with logit > 0 as (x, y, logit) in frame pixels,
+        strongest first. More than one blob means more than one shuttle."""
+        n, labels = cv2.connectedComponents((hm > 0).astype(np.uint8))
+        peaks = []
+        for k in range(1, n):
+            ys, xs = np.nonzero(labels == k)
+            j = hm[ys, xs].argmax()
+            peaks.append((xs[j] * w / TRACKNET_SIZE, ys[j] * h / TRACKNET_SIZE,
+                          float(hm[ys[j], xs[j]])))
+        return sorted(peaks, key=lambda p: -p[2])
+
+    @staticmethod
+    def _main_court_test(court_H):
+        """
+        Returns f(x, y) -> False for pixels that can only be a side court.
+
+        A pixel below the horizon is projected onto the floor. A shuttle in the
+        air above the main court projects further out than it really is, but
+        within the margin; side-court shuttles land well past it. Pixels above
+        the horizon can't be placed, so they are kept.
+        """
+        if court_H is None:
+            return lambda x, y: True
+        centre = np.linalg.inv(court_H) @ (0.0, 0.0, 1.0)
+        w_floor = (court_H @ (centre / centre[2]))[2]
+
+        def test(x, y):
+            p = court_H @ (x, y, 1.0)
+            if p[2] * w_floor <= 0:
+                return True
+            return abs(p[1] / p[2]) <= COURT_HALF_WIDTH_M + COURT_SIDE_MARGIN_M
+        return test
+
+    def _pick_on_track(self, peaks: list, t: int, h: int):
+        """
+        Choose the peak that continues the current shuttle track: within reach
+        of the last pick at real shuttle speed, nearest to where the track was
+        heading. With no live track, start one on the strongest confident peak.
+        """
+        if self._track and t - self._track[-1][0] > TRACK_MAX_GAP_S * self.fps:
+            self._track = []
+        if self._track:
+            lt, lx, ly = self._track[-1]
+            dt = t - lt
+            reach = (TRACK_MIN_RADIUS + TRACK_MAX_SPEED * 30.0 / self.fps * dt) * h
+            px, py = lx, ly
+            if len(self._track) == 2:
+                pt, ppx, ppy = self._track[0]
+                px += (lx - ppx) * dt / (lt - pt)
+                py += (ly - ppy) * dt / (lt - pt)
+            near = [p for p in peaks if np.hypot(p[0] - lx, p[1] - ly) <= reach]
+            pick = min(near, key=lambda p: np.hypot(p[0] - px, p[1] - py), default=None)
+        else:
+            pick = next((p for p in peaks if p[2] > 0.5), None)
+        if pick is None:
+            return None
+        self._track = (self._track + [(t, pick[0], pick[1])])[-2:]
+        return (pick[0], pick[1])
 
     def track_video(self, video_path: str, output_path: str,
                     mode: str = "hybrid", conf_threshold: float = 0.25,
