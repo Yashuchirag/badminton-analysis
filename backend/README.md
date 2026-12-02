@@ -22,12 +22,25 @@ computer vision, no LLM is involved in scoring.
    constants at the top of the file.
 3. **Player tracking** (`llm/player_tracker.py`) — lightweight YOLO-based
    player detection, run every N frames.
-4. **Scoring** (`llm/scoring_engine.py`) — `ScoringEngine` drives an
+4. **Scoring** (`llm/scoring_engine.py`): `ScoringEngine` drives an
    event-based state machine (`SERVE_PENDING` → `RALLY_ACTIVE` → point) off
-   the shuttle trajectory alone: launch speed marks serves, sharp direction
-   changes mark hits, and a shuttle coming to rest or vanishing near the
-   floor ends the rally. Landing position is judged IN/OUT via homography
-   against the court lines.
+   the shuttle trajectory alone. Launch speed marks serves and sharp direction
+   changes mark hits. A rally ends in one of two ways:
+   - **Came to rest:** the detections stay within 1% of the frame height of
+     one spot for 0.2 s, low in the frame. The shuttle must also have been
+     flying shortly before and come down into that spot, so a shuttle in the
+     server's hand or the top of a high shot doesn't count.
+   - **Vanished:** the shuttle disappears while low and falling. Falling is
+     judged over the last 16 frames. The engine waits 0.5 s before ending the
+     rally, or 1.5 s on the far half, where the shuttle is small and often
+     missed.
+
+   While a landing is pending, a detection the shuttle couldn't have reached
+   is ignored. If three such detections form a moving flight, the rally
+   carries on. The landing position is judged IN or OUT against the court
+   lines using the homography. The `_REST_*`, `_GONE_S`, `_FAR_GONE_S`,
+   `_REACH_CAP` and `_TAKEOVER_*` constants at the top of the class set these
+   limits.
 5. **Session orchestration** (`session.py`) — wraps one `ScoringEngine` per
    job/session so the court is calibrated once and score/trajectory state
    carries across video chunks.

@@ -127,7 +127,7 @@ Only one video (upload or live) is processed at a time; a second request while o
 - Shuttle tracking with TrackNetV2 alone, batched over 32-frame windows. The YOLO-OBB model was dropped after testing: on venue footage it locked onto a static background light, while TrackNet was both more accurate (82.5% vs 72.6% within 10 px on a held-out broadcast match) and faster (about 15 vs 20 ms per frame)
 - Shuttle track filtering: TrackNet often sees several shuttles at once, so the tracker keeps every candidate, follows the one that continues the current flight (rejecting jumps faster than a real shuttle), and drops candidates that can only be on a side court
 - Player tracking (lightweight YOLO, sampled every N frames)
-- Scoring engine: serve detection, hit detection, rally-end detection, IN/OUT verdicts, 21-point rules with deuce and game transitions
+- Scoring engine: serve detection, hit detection, rally-end detection (a jitter-tolerant "came to rest" test and a time-based "vanished" wait), IN/OUT verdicts, 21-point rules with deuce and game transitions
 - Side switch between games, cross-game verdict corrections, and a race-safe active-session count (previously buggy, now fixed)
 - Verdict-correction logic in the scoring engine (`correct_last_verdict`), covered by tests, though not yet wired to a REST endpoint
 - FastAPI backend: upload/process/poll/download flow, plus a chunked live-streaming flow with WebSocket updates
@@ -138,7 +138,7 @@ Only one video (upload or live) is processed at a time; a second request while o
 
 ### ⚠️ Known issues (see `E2E_TEST_REPORT.md` and `PROGRESS.md` for detail)
 
-- Scoring on broadcast footage is accurate, but on phone footage from a crowded multi-court hall it is still unreliable: some landings are missed or called late
+- Scoring on broadcast footage is accurate (11 of 11 rallies on the test match, with no false points). On phone footage from a crowded multi-court hall, about half the landings are still missed (3 of 7 on the test video, with no false points), because TrackNet never detects the shuttle near those landings. Fixing that needs better detection, such as a raised camera or TrackNet fine-tuned on this footage, rather than more rule changes. The rules were tuned on these two videos only.
 - Court auto-calibration can report high confidence while fitting the wrong rectangle, so check the court overlay and correct the corners manually when needed
 - Hit detection has no floor/height gate, so a landing impact can be misread as a racket hit, occasionally misattributing OUT points
 - Live throughput still trails real time on CPU-bound setups; a dropped chunk can stall live scoring until `finish` is called
