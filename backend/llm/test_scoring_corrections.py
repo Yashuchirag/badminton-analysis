@@ -21,7 +21,7 @@ def test_high_lob_does_not_end_rally():
 
     # Move forward to GONE_FRAMES (should NOT trigger rally end because vy < threshold)
     landing = None
-    for frame_idx in range(91, 91 + engine._GONE_FRAMES + 1):
+    for frame_idx in range(91, 91 + engine._gone_frames(engine._last_det) + 1):
         result = engine.process_frame(np.zeros((480, 640, 3), dtype=np.uint8), frame_idx)
         if result is not None:
             landing = result
@@ -55,7 +55,7 @@ def test_descending_shuttle_ends_rally():
 
     # Move forward to GONE_FRAMES (should trigger rally end at frame 100+lf=90 when lf-90=10)
     landing = None
-    for frame_idx in range(91, 91 + engine._GONE_FRAMES + 1):
+    for frame_idx in range(91, 91 + engine._gone_frames(engine._last_det) + 1):
         result = engine.process_frame(np.zeros((480, 640, 3), dtype=np.uint8), frame_idx)
         if result is not None:
             landing = result

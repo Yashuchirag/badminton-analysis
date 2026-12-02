@@ -2,13 +2,11 @@
 
 ## 1. Next action
 
-T11 v2 rules are in `backend/phone_scoring/engine_exp.py` (phone 3 of 7 right,
-broadcast 11 of 11 right, no false points on either). The scored videos and the
-rebuilt broadcast video were deleted in the folder cleanup; rerun
-`phone_scoring/score_video.py --video-out` to regenerate them. Next: merge
-`ExpScoringEngine` into llm/scoring_engine.py and run the scoring tests. Further
-gains need better detection (raised camera or TrackNet fine-tuning), since
-TrackNet never sees 4 of the 7 landings.
+T11 is merged: the v2 scoring rules now live in `backend/llm/scoring_engine.py`
+(user approved the v2 videos). Replay with the app engine gives phone 3 of 7
+right and broadcast 11 of 11 right, no false points, same point times as v2.
+Further gains need better detection (raised camera or TrackNet fine-tuning),
+since TrackNet never sees 4 of the 7 phone landings.
 Backend runs TrackNet only (T5). YOLO retraining is on hold.
 
 ## 2. Context
@@ -98,7 +96,7 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
   action doesn't apply the filtering). Branch `tracknet-only-tracking` merged
   into `main` and pushed to origin (2026-12-01).
 
-- **T11 [DONE, awaiting user's check of the scored video]** Improve phone-footage scoring
+- **T11 [DONE, merged into llm/scoring_engine.py 2026-12-01]** Improve phone-footage scoring
   (Match_Video.mp4). Work lives in `backend/phone_scoring/` (user's choice: a test
   folder like model_comparision, merged into the app by hand later):
   - `ground_truth.csv`: 7 rallies read from cropped contact sheets.
@@ -118,8 +116,11 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
   reach cap of 0.5 frame heights (fix5), wait 0.5 s, far-half wait 1.5 s (fix4).
   Result 3/7 right, 0 false points (app: 2/7, 1 false). The real pipeline run
   matches the replay exactly. Scored video:
-  `phone_scoring/runs/exp/Match_Video_scored.mp4`. Not merged into
-  `llm/scoring_engine.py` yet.
+  regenerate with `phone_scoring/score_video.py --video-out`. The v2 rules were
+  merged into `llm/scoring_engine.py`. `phone_scoring/` is now local only (git
+  ignored, untracked at the user's request) and keeps just score_video.py,
+  replay.py, cache_dets.py, the two detection caches and the two ground truths;
+  engine_exp.py, trace.py and make_broadcast_gt.py were deleted.
 
 ## 5. Backlog (from the 2026-11-30 context review)
 
@@ -322,3 +323,17 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
     false point, 0.25 s loses 2 broadcast rallies). Tuned on these two videos only.
   - Tooling: `phone_scoring/trace.py` prints the engine state per frame over chosen
     seconds of a cached video.
+
+### 2026-12-01 (T11 merge)
+- User approved the v2 scored videos. Merged the rules into `ScoringEngine`:
+  reach check while a landing is pending (with takeover by a moving chain),
+  descent judged over 16 frames, vanish wait in seconds (0.5 s, far half 1.5 s),
+  and the cluster "came to rest" rule replacing the 5 slow steps. Removed
+  `_STILL_SPEED`, `_STILL_FRAMES`, `_GONE_FRAMES` and `_slow_count`; the tests
+  now use `_gone_frames()`. Scoring tests pass (6); replay with the app engine
+  matches v2 exactly on both videos.
+- Earlier the same day: cleaned `phone_scoring/` (deleted runs/, the rebuilt
+  broadcast video and caches of Python bytecode), committed and pushed it (1d96ac7).
+- User does not want `phone_scoring/` in git: untracked it, added it to
+  .gitignore, and deleted engine_exp.py, trace.py and make_broadcast_gt.py. It
+  is still in the history of pushed commit 1d96ac7.

@@ -15,7 +15,7 @@ from court_mapping.geometry import (
 )
 from court_mapping.detector import detect_court_in_video
 from court_mapping.visualize import draw_court_overlay
-from model2.train_and_track import ShuttleTracker
+from model2.train_and_track import ShuttleTracker, TRACK_MAX_SPEED, TRACK_MIN_RADIUS
 from player_tracker import PlayerTracker
 
 
@@ -107,11 +107,18 @@ class ScoringEngine:
 
     # ── Rally end ─────────────────────────────────────────────────────────────
     _FLOOR_RATIO   = 0.55  # fallback "low in frame" gate when uncalibrated
-    _STILL_SPEED   = 3.0   # px/frame
-    _STILL_FRAMES  = 5     # consecutive slow frames = shuttle at rest
-    _GONE_FRAMES   = 10    # frames with no detection after a descending low ball
+    _REST_R        = 0.01  # frame heights: detections staying this close = shuttle at rest
+    _REST_S        = 0.2   # seconds they must stay there
+    _MOTION_S      = 1.0   # the shuttle must have flown within this many seconds before
+    _MOTION_D      = 0.1   # ... at least this far (frame heights) from the rest spot
+    _GONE_S        = 0.5   # seconds with no detection after a descending low ball
+    _FAR_GONE_S    = 1.5   # same, when it was last seen on the far (RIGHT) half
     _ABORT_FRAMES  = 150   # no detections at all → abort rally, no point
     _DESCENDING_THRESHOLD = 1.5  # px/frame, clearly descending velocity (not peak lobs)
+    _DESCENT_SPAN  = 16    # frames of track used to judge "descending"
+    _REACH_CAP     = 0.5   # frame heights: furthest a pending landing's shuttle can jump
+    _TAKEOVER_N    = 3     # ignored detections in a moving chain = the rally is still on
+    _TAKEOVER_V    = 0.01  # frame heights per frame (at 30 fps) that chain must move
 
     # ── After a point: ignore the shuttle being picked up / walked back ──────
     _POINT_COOLDOWN = 75   # frames
@@ -159,7 +166,9 @@ class ScoringEngine:
         self._prev_court_x: Optional[float] = None
         self._last_det: Optional[tuple] = None  # (frame_idx, x, y, conf, source, vy)
         self._launch_count = 0
-        self._slow_count = 0
+        self._rally_dets: list = []    # (frame_idx, x, y) accepted during this rally
+        self._landing_cand = None      # (frame_idx, x, y) of a low, descending detection
+        self._ignored: list = []       # consecutive detections the reach check ignored
         self._last_hit_frame = -10**9
         self._rally_start_frame = 0
         self._cooldown = 0
@@ -304,19 +313,32 @@ class ScoringEngine:
             yolo_conf_skip_tracknet=self.yolo_conf_skip_tracknet,
         )
 
+        # ── While a landing is pending, a detection the shuttle couldn't have
+        # reached from the previous one is something else, unless a few of
+        # them form a moving flight (then the rally is still on) ─────────────
+        if (pos is not None and self.state.rally_state == "RALLY_ACTIVE"
+                and self._landing_cand is not None and self._last_det is not None):
+            lf, lx, ly = self._last_det[:3]
+            if np.hypot(pos[0] - lx, pos[1] - ly) > self._reach(frame_idx - lf):
+                if not self._ignored_flight(frame_idx, pos):
+                    pos, conf, source = None, 0.0, "none"
+                else:
+                    self._ignored, self._landing_cand = [], None
+            else:
+                self._ignored = []
+
         # ── Trajectory bookkeeping ────────────────────────────────────────────
         speed = None
         if pos is not None:
             self.last_shuttle = (pos[0], pos[1], conf, source)
-            vy = 0.0
             if self._traj:
                 lt, lx, ly = self._traj[-1]
                 gap = frame_idx - lt
                 if 0 < gap <= self._HIT_GAP_MAX:
                     speed = float(np.hypot(pos[0] - lx, pos[1] - ly)) / gap
-                    vy = (pos[1] - ly) / gap
             self._traj.append((frame_idx, pos[0], pos[1]))
-            self._last_det = (frame_idx, pos[0], pos[1], conf, source, vy)
+            self._last_det = (frame_idx, pos[0], pos[1], conf, source,
+                              self._descent_speed())
 
         # ── Net crossing → last hitter is the side the shuttle came FROM ─────
         if pos is not None and self.court.H is not None:
@@ -341,6 +363,7 @@ class ScoringEngine:
                 if self._launch_count >= self._LAUNCH_FRAMES:
                     self.state.last_hitter_side = self._court_side(pos)
                     self._start_rally(frame_idx, announce=f"launch {speed:.1f}px/f")
+                    self._note_rally_det()
             elif pos is not None:
                 self._launch_count = 0
             return None
@@ -349,20 +372,18 @@ class ScoringEngine:
         if pos is not None:
             self._detect_hit(frame_idx)
 
-        # ── Rally end A: shuttle at rest low in the frame ─────────────────────
+        # ── Rally end A: shuttle came down and rests low in the frame ─────────
         if pos is not None:
-            if speed is not None and speed < self._STILL_SPEED:
-                self._slow_count += 1
-            elif speed is not None:
-                self._slow_count = 0
-            if self._slow_count >= self._STILL_FRAMES and self._is_low(pos[1]):
-                return self._finish_rally(frame_idx, pos[0], pos[1], conf, source,
+            self._note_rally_det()
+            spot = self._at_rest()
+            if spot is not None:
+                return self._finish_rally(frame_idx, spot[0], spot[1], conf, source,
                                           how="came to rest")
 
         # ── Rally end B: vanished while clearly descending near the floor ────────────
         if pos is None and self._last_det is not None:
             lf, lx, ly, lconf, lsrc, lvy = self._last_det
-            if (frame_idx - lf >= self._GONE_FRAMES
+            if (frame_idx - lf >= self._gone_frames(self._last_det)
                     and self._is_low(ly)
                     and lvy >= self._DESCENDING_THRESHOLD):
                 return self._finish_rally(frame_idx, lx, ly, lconf, lsrc,
@@ -397,6 +418,73 @@ class ScoringEngine:
         except Exception:
             return None
 
+    def _descent_speed(self) -> float:
+        """Net downward px/frame over the recent track, not just the last step."""
+        last_t, _, last_y = self._traj[-1]
+        old = [p for p in self._traj if last_t - p[0] <= self._DESCENT_SPAN]
+        t0, _, y0 = old[0]
+        return (last_y - y0) / (last_t - t0) if last_t > t0 else 0.0
+
+    def _gone_frames(self, last_det) -> int:
+        """Frames to wait for a vanished low, descending shuttle."""
+        wait = self._FAR_GONE_S if self._court_side(last_det[1:3]) == "RIGHT" else self._GONE_S
+        return max(1, round(wait * self.tracker.fps))
+
+    def _reach(self, dt: int) -> float:
+        """Pixels the shuttle can travel in dt frames (same limit as the tracker)."""
+        r = TRACK_MIN_RADIUS + TRACK_MAX_SPEED * 30.0 / self.tracker.fps * dt
+        return min(r, self._REACH_CAP) * (self._frame_height or 1080)
+
+    def _ignored_flight(self, frame_idx: int, pos) -> bool:
+        """Record an ignored detection; True once the ignored ones form a moving flight."""
+        h, step = self._frame_height or 1080, 30.0 / self.tracker.fps
+        if self._ignored:
+            pf, px, py = self._ignored[-1]
+            dt = frame_idx - pf
+            d = np.hypot(pos[0] - px, pos[1] - py)
+            if (dt > self._HIT_GAP_MAX or d > self._reach(dt)
+                    or d < self._TAKEOVER_V * h * step * dt):
+                self._ignored = []
+        self._ignored.append((frame_idx, pos[0], pos[1]))
+        return len(self._ignored) >= self._TAKEOVER_N
+
+    def _note_rally_det(self):
+        """Add this frame's detection to the rally and update the landing candidate."""
+        f, x, y, _, _, vy = self._last_det
+        self._rally_dets.append((f, x, y))
+        low_desc = self._is_low(y) and vy >= self._DESCENDING_THRESHOLD
+        self._landing_cand = (f, x, y) if low_desc else None
+
+    def _at_rest(self):
+        """(x, y) where the shuttle has come to rest after real flight, else None.
+        Rest means the latest detections stay within _REST_R of their centre for
+        _REST_S, low in the frame. Detection jitter breaks a speed test, so the
+        spread is used instead."""
+        h, fps, d = self._frame_height, self.tracker.fps, self._rally_dets
+        best = None
+        for k in range(2, len(d) + 1):
+            pts = np.array([p[1:] for p in d[-k:]])
+            c = pts.mean(axis=0)
+            if np.hypot(*(pts - c).T).max() > self._REST_R * h:
+                break
+            best = (k, c)
+        if best is None:
+            return None
+        k, c = best
+        first_f = d[-k][0]
+        if d[-1][0] - first_f < self._REST_S * fps or not self._is_low(c[1]):
+            return None
+        # It must have been flying shortly before (not held in the server's hand)
+        moved = [p for p in d[:-k] if first_f - p[0] <= self._MOTION_S * fps
+                 and np.hypot(p[1] - c[0], p[2] - c[1]) >= self._MOTION_D * h]
+        if len(moved) < 2:
+            return None
+        # ... and come down into the spot: the top of a high shot also hangs
+        # still for a moment, but the shuttle arrives there from below.
+        if np.median([p[2] for p in d[:-k][-3:]]) >= c[1]:
+            return None
+        return float(c[0]), float(c[1])
+
     def _start_rally(self, frame_idx: int, announce: str):
         # Check if previous verdict needs correction
         if (self.state.pending_verdict is not None
@@ -409,7 +497,6 @@ class ScoringEngine:
         self.state.rally_state = "RALLY_ACTIVE"
         self._rally_start_frame = frame_idx
         self._launch_count = 0
-        self._slow_count = 0
         print(f"  🏸 [{frame_idx}] Rally active ({announce}) "
               f"hitter={self.state.last_hitter_side or '?'}")
 
@@ -507,7 +594,7 @@ class ScoringEngine:
         self._prev_court_x = None
         self._last_det = None
         self._launch_count = 0
-        self._slow_count = 0
+        self._rally_dets, self._landing_cand, self._ignored = [], None, []
 
     # ------------------------------------------------------------------
     # Scoring

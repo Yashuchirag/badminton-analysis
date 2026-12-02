@@ -1,8 +1,0 @@
-rally,start_s,end_s,landing_half,note
-R1,0.0,4.0,far,far player picks the shuttle up at 6.5 s
-R2,12.0,20.0,near,near player picks it up at 20.5 s
-R3,24.5,31.0,near,lands at the near player's feet
-R4,36.0,40.5,near,goes wide to the near left and off-frame; near player fetches it
-R5,48.0,54.0,near,lands by the near player's left foot
-R6,68.5,88.0,near,lands short by the net on the near side
-R7,96.0,98.5,near,lands at the near player's feet
