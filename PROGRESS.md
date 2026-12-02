@@ -2,10 +2,13 @@
 
 ## 1. Next action
 
-Phone-footage scoring is the weak spot: after T7 the user judged it better than
-before but still not accurate (broadcast scoring was judged accurate). Next: find
-out which phone-footage calls are wrong (needs a fresh scored video; the
-`model_comparision/` test folder and scripts were deleted on request, see T8).
+T11 v2 rules are in `backend/phone_scoring/engine_exp.py` (phone 3 of 7 right,
+broadcast 11 of 11 right, no false points on either). The scored videos and the
+rebuilt broadcast video were deleted in the folder cleanup; rerun
+`phone_scoring/score_video.py --video-out` to regenerate them. Next: merge
+`ExpScoringEngine` into llm/scoring_engine.py and run the scoring tests. Further
+gains need better detection (raised camera or TrackNet fine-tuning), since
+TrackNet never sees 4 of the 7 landings.
 Backend runs TrackNet only (T5). YOLO retraining is on hold.
 
 ## 2. Context
@@ -93,7 +96,30 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
   TrackNet-only tracking and the track filtering, setup names the deployed
   weights, and the CLI example uses `--mode tracknet` (noting that the `track`
   action doesn't apply the filtering). Branch `tracknet-only-tracking` merged
-  into `main` (not pushed).
+  into `main` and pushed to origin (2026-12-01).
+
+- **T11 [DONE, awaiting user's check of the scored video]** Improve phone-footage scoring
+  (Match_Video.mp4). Work lives in `backend/phone_scoring/` (user's choice: a test
+  folder like model_comparision, merged into the app by hand later):
+  - `ground_truth.csv`: 7 rallies read from cropped contact sheets.
+    `broadcast_ground_truth.csv` (from `make_broadcast_gt.py`): 11 rallies, landing =
+    last visible shuttle in each dataset clip.
+  - `cache_dets.py` caches every candidate peak per stride frame; `replay.py`
+    redoes the track pick and replays the engine in seconds. Verified faithful:
+    replay matches `score_video.py` (real pipeline) exactly on both videos.
+  - `engine_exp.py`: `ExpScoringEngine` with fix1 (descent over the last 16
+    frames, not the last step), fix2 (detections unreachable from a pending
+    landing are ignored), fix3 (the "vanished" wait is 0.33 s, not 10 frames).
+  - `Broadcast_Test_match1.mp4` rebuilt from the dataset clips. Its re-encode
+    changed 4 of the 10 T7 broadcast calls, so the rules are fragile.
+  The detector never sees 4 of the 7 phone landings (R1, R4, R6, R7 have no peak
+  near the landing at all), so rules can reach at most ~3/7. User chose rule work
+  only (option 3), verified on phone footage only. Final rules: fix1, fix2 with a
+  reach cap of 0.5 frame heights (fix5), wait 0.5 s, far-half wait 1.5 s (fix4).
+  Result 3/7 right, 0 false points (app: 2/7, 1 false). The real pipeline run
+  matches the replay exactly. Scored video:
+  `phone_scoring/runs/exp/Match_Video_scored.mp4`. Not merged into
+  `llm/scoring_engine.py` yet.
 
 ## 5. Backlog (from the 2026-11-30 context review)
 
@@ -238,3 +264,61 @@ Backend runs TrackNet only (T5). YOLO retraining is on hold.
   - Match_Video: 3 points (T6: 0), all IN on the near half (frames 1174, 1890,
     6164), plus 2 rallies aborted as lost. The first point checked visually: the
     shuttle drops just past the net on the near side, where the cross is.
+- T11 replay results (`backend/phone_scoring/replay.py`, rally counted right if a
+  point lands within -2.5/+3 s of the true end on the right half):
+
+  | engine | phone right / in time / extra | broadcast right / in time / extra |
+  | --- | --- | --- |
+  | app (base) | 2/7, 2/7, 1 | 8/11, 9/11, 2 |
+  | fix1+2+3 | 2/7, 3/7, 3 | 9/11, 9/11, 2 |
+  | fix1+2+3, wait 0.5 s | 2/7, 3/7, 1 | 7/11, 7/11, 1 |
+
+  fix1 catches R5 (the shuttle levelled off for its last step) but also fires on
+  far-half shuttles that TrackNet loses near the far player (false points at 17,
+  30.4 and 34.5 s; the 30.4 s one steals R3). fix2 changes nothing measurable.
+  Tracker picks within 1.5 s of each true landing: R2, R3, R5 have low detections
+  at the landing; R1 (far half), R4 (wide, off-frame), R6 (short at the net) and R7
+  (at the near player's feet) have no TrackNet peak below y 700 at all. The low
+  phone camera (about 1.2 m, behind the baseline) makes far landings tiny and near
+  landings large and blurred, unlike the elevated broadcast view TrackNet was
+  trained on.
+- T11 final settings, phone replay (broadcast not checked, per the user):
+
+  | engine | phone right / in time / extra |
+  | --- | --- |
+  | app (base) | 2/7, 2/7, 1 |
+  | fix1-3, 10-frame wait (replay bug: fps unset) | 2/7, 3/7, 3 |
+  | fix1-3, 0.5 s wait | 2/7, 3/7, 0 (R3 ends early on a far-half call) |
+  | + far-half wait 1.5 s | 2/7, 2/7, 0 (junk at frame 1900 cancels R3) |
+  | + reach cap 0.5 H (final) | 3/7, 3/7, 0 |
+
+  Stable for cap 0.4 to 0.8, wait 0.4 to 0.6 s, far wait 1.5 to 2.0 s; without fix1
+  R5 is lost. The real pipeline gives points at 20.65, 32.33 and 53.93 s, all near
+  half IN, final 0-3.
+- T11 effect on the broadcast video (user asked after the phone check; real pipeline
+  run, matches the replay; `phone_scoring/runs/exp/Broadcast_Test_match1_*`):
+  app 8/11 right + 2 false points (0.6 s, 99.4 s), final 8-3; new rules 9/11 right +
+  3 false points (0.6 s, 53.2 s, 130.8 s), final 9-3. Gained B7 (87.9 s) and B8
+  (111.2 s, but B8's true half is uncertain: its last visible position is mid-air at
+  the net). Lost B10 (the app called it at 119.2 s). The 99.4 s false point is gone;
+  53.2 s (mid-B4, far half) and 130.8 s (mid-B11, on the line) are new. B4 is called
+  1.2 s later (66.3 vs 65.1 s).
+- T11 v2, after the user's broadcast review (v1 issues: point in the first second,
+  false points at 0:55 and 2:10, missed out-landings at 1:56 and 2:02). Causes and
+  changes in `phone_scoring/engine_exp.py`:
+  - First-second point: a stray far detection plus the shuttle in the server's hand
+    looked like a net crossing, then "came to rest". Rest now needs real flight
+    (>= 2 detections 0.1 H away) earlier in the same rally.
+  - 1:56 / 2:02 misses: the shuttle lay still but detection jitter (3 to 5 px/frame)
+    broke "5 steps under 3 px/frame". Rest is now "within 1% of frame height of
+    its centre for 0.2 s, low, and arrived from above" (the last condition stops the
+    top of a high shot, which also hangs still, at 133.3 s).
+  - 0:55 / 2:10 false points: fix2 measured against the old candidate, so a clean
+    flight away from it was discarded. It now measures against the previous
+    accepted detection, and 3 ignored detections forming a moving flight take over.
+  - Replay: phone 3/7 right, 0 false; broadcast 11/11 right, 0 false (v1: 9/11, 3
+    false). Real pipeline matches. Stable for rest radius 0.8 to 1.2%, takeover 3 to
+    4 detections, motion 0.07 to 0.10 H; sensitive to rest time (0.15 s adds a phone
+    false point, 0.25 s loses 2 broadcast rallies). Tuned on these two videos only.
+  - Tooling: `phone_scoring/trace.py` prints the engine state per frame over chosen
+    seconds of a cached video.
